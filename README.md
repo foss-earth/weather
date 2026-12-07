@@ -46,7 +46,15 @@ tab of its own; the host composes the tab.
 Vertical profiles, temperature, pressure, humidity, visibility, clouds,
 precipitation, gusts, turbulence, hazards, live data providers, source decoders
 and a world sampler are not implemented. The package makes no network requests.
-Planning notes for broader weather work are in [docs](docs).
+
+The [optimized-tier implementation plan](docs/proposals/weather-optimized-plan.html)
+proposes adding live and historical data, wind by height, turbulence, snow
+cover, visibility, clouds and precipitation, with a performance budget for
+each. Its evidence is the
+[weather research](https://github.com/foss-earth/research/blob/main/docs/proposals/research/weather-research.html).
+For the first version the plan replaces the October
+[weather.md](docs/proposals/weather.md), which stays as the long-term reference.
+Other planning notes are in [docs](docs).
 
 ## Development
 

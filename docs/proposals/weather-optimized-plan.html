@@ -1,0 +1,703 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Weather for 0SFS: optimized tier implementation plan — FOSS Earth</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #ffffff;
+      --fg: #182026;
+      --muted: #5c6b7a;
+      --border: #d8e1e8;
+      --surface: #f5f8fa;
+      --accent: #0b66c3;
+      --callout-bg: #eef6ff;
+      --callout-border: #0b66c3;
+      --code-bg: #eef1f4;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0f1419;
+        --fg: #e6edf3;
+        --muted: #8b949e;
+        --border: #30363d;
+        --surface: #161b22;
+        --accent: #58a6ff;
+        --callout-bg: #13233a;
+        --callout-border: #58a6ff;
+        --code-bg: #21262d;
+      }
+    }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--fg);
+      line-height: 1.65;
+      max-width: 52rem;
+      margin: 0 auto;
+      padding: 2rem 1.25rem 4rem;
+    }
+    h1, h2, h3 { line-height: 1.25; margin-top: 2rem; }
+    h1 { margin-top: 0; font-size: 2rem; border-bottom: 1px solid var(--border); padding-bottom: 0.6rem; }
+    h2 { font-size: 1.3rem; border-bottom: 1px solid var(--border); padding-bottom: 0.3rem; }
+    h3 { font-size: 1.08rem; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.9em;
+      background: var(--code-bg);
+      padding: 0.12em 0.35em;
+      border-radius: 4px;
+    }
+    pre {
+      background: var(--code-bg);
+      padding: 0.8rem 1rem;
+      border-radius: 6px;
+      overflow-x: auto;
+      font-size: 0.85rem;
+      line-height: 1.45;
+    }
+    pre code { background: none; padding: 0; font-size: 1em; }
+    .meta { color: var(--muted); font-size: 0.92rem; margin-bottom: 1.5rem; }
+    .callout {
+      background: var(--callout-bg);
+      border-left: 4px solid var(--callout-border);
+      padding: 0.9rem 1.1rem;
+      border-radius: 0 6px 6px 0;
+      margin: 1.25rem 0;
+    }
+    .callout strong { display: block; margin-bottom: 0.25rem; }
+    .callout ul { margin: 0.4rem 0 0; padding-left: 1.2rem; }
+    .table-wrap { overflow-x: auto; margin: 1.25rem 0; }
+    table { width: 100%; border-collapse: collapse; margin: 0; font-size: 0.94rem; }
+    th, td { border: 1px solid var(--border); padding: 0.55rem 0.7rem; text-align: left; vertical-align: top; }
+    th { background: var(--surface); }
+    td.num, th.num { text-align: right; white-space: nowrap; }
+    li { margin: 0.25rem 0; }
+    .label { font-size: 0.8rem; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.03em; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Weather for 0SFS: optimized tier implementation plan</h1>
+    <p class="meta">Proposal · <strong>Status: draft for decisions.</strong> Nothing here is built yet · 2026-12-06 ·
+      Research and evidence:
+      <a href="https://github.com/foss-earth/research/blob/main/docs/proposals/research/weather-research.html">weather-research.html</a>
+      in foss-earth/research · For the first version this plan replaces the October
+      <a href="weather.md">weather.md</a>, which stays as the long-term reference for the full weather model.</p>
+  </header>
+
+  <div class="callout">
+    <strong>Summary</strong>
+    This plan adds snow cover, wind on the airframe, clouds, rain and snowfall to 0SFS in one preset only: the
+    optimized one. Each effect has a GPU budget, and an experiment decides whether it ships on by default for a device
+    class.
+    <ul>
+      <li><strong>First, existing performance debt.</strong> Phase 0 measures and fixes the costs found in review, before
+        weather adds anything:
+        <ul>
+          <li>the aerial-perspective ray march;</li>
+          <li>the default ocean surface;</li>
+          <li>coastline rebuilds on the main thread;</li>
+          <li>per-tile uniform uploads.</li>
+        </ul></li>
+      <li><strong>Then the data core.</strong> It fetches from Open-Meteo, only after the pilot opts in. Positions are
+        rounded to 0.25°, responses are parsed in an idle callback, and the result is one immutable
+        <code>WeatherSnapshot</code>. Manual mode stays the default and behaves exactly as today.</li>
+      <li><strong>Then the effects, in the order of most feel for least cost:</strong>
+        <ol>
+          <li>wind by height, with Tustin turbulence;</li>
+          <li>snow cover;</li>
+          <li>visibility;</li>
+          <li>cloud layers;</li>
+          <li>precipitation.</li>
+        </ol></li>
+      <li><strong>Budget.</strong> All weather together: 1 ms of GPU time per frame on a phone, 0.5 ms on desktop.
+        Weather adds no work to the physics step, and an effect that is off costs nothing.</li>
+      <li><strong>Six decisions</strong> are needed before work starts (<a href="#decisions">§3</a>). Each has a
+        recommendation.</li>
+    </ul>
+  </div>
+
+  <nav>
+    <h2 id="contents">Contents</h2>
+    <ol>
+      <li><a href="#goals">Goals and non-goals</a></li>
+      <li><a href="#budgets">Budgets and gates</a></li>
+      <li><a href="#decisions">Decisions</a></li>
+      <li><a href="#architecture">Architecture</a></li>
+      <li><a href="#phases">Phases</a></li>
+      <li><a href="#risks">Risks</a></li>
+      <li><a href="#later">Realistic preset and other later work</a></li>
+      <li><a href="#questions">Open questions</a></li>
+    </ol>
+  </nav>
+
+  <h2 id="goals">1. Goals and non-goals</h2>
+  <h3>Goals</h3>
+  <ul>
+    <li><strong>Snow cover</strong> from live data, and from history for a chosen date.</li>
+    <li><strong>Wind on the airframe</strong>: wind that changes with height, plus turbulence sized from the forecast gusts.
+      This covers aircraft and drones.</li>
+    <li><strong>Clouds, rain and snowfall</strong> that look acceptable from the cockpit and from outside.</li>
+    <li><strong>The smallest possible performance cost</strong> for an acceptable experience. This is the first
+      priority.</li>
+    <li>Leave room for a Realistic preset later without redesigning the data side.</li>
+  </ul>
+  <h3>Non-goals for this version</h3>
+  <ul>
+    <li>Volumetric or flythrough cloud rendering; cloud shadows on the ground.</li>
+    <li>Lightning, icing, wet or icy runway friction, wind shear and microbursts, wake turbulence, terrain-driven flow.</li>
+    <li>Weather radar, METAR decoding, station blending.</li>
+    <li>Shared weather in multiplayer. The snapshot can be sent later, but nothing here does it.</li>
+    <li>Satellite snow layers, and snow masks for runways and roads.</li>
+    <li>A server or proxy. The browser calls Open-Meteo directly.</li>
+  </ul>
+
+  <h2 id="budgets">2. Budgets and gates</h2>
+  <p>The budgets are the research's
+    <a href="https://github.com/foss-earth/research/blob/main/docs/proposals/research/weather-research.html#budget">§3</a>.
+    They are targets to design to, not measurements.</p>
+  <div class="table-wrap"><table>
+    <tr><th>Effect</th><th class="num">Phone GPU</th><th class="num">Desktop GPU</th><th>Gate</th></tr>
+    <tr><td>Visibility and fog</td><td class="num">≤ 0.10 ms</td><td class="num">≤ 0.05 ms</td><td>Phase 4 A/B</td></tr>
+    <tr><td>Clouds, two layers</td><td class="num">≤ 0.40 ms</td><td class="num">≤ 0.20 ms</td><td>E2</td></tr>
+    <tr><td>Rain or snowfall</td><td class="num">≤ 0.20 ms</td><td class="num">≤ 0.10 ms</td><td>E3</td></tr>
+    <tr><td>Snow cover</td><td class="num">≤ 0.15 ms</td><td class="num">≤ 0.05 ms</td><td>E4</td></tr>
+    <tr><th>All weather</th><th class="num">≤ 1.0 ms</th><th class="num">≤ 0.5 ms</th><th>Sum of the above</th></tr>
+    <tr><td>Main thread</td><td class="num" colspan="2">≤ 0.1 ms a frame on average; no task over 2 ms</td><td>Each phase</td></tr>
+    <tr><td>Physics step</td><td class="num" colspan="2">Unchanged within noise</td><td>E5</td></tr>
+    <tr><td>Network</td><td class="num" colspan="2">≤ 300 counted calls an hour at 450 kt; ≤ 1 MB an hour</td><td>E6</td></tr>
+  </table></div>
+  <p>How the gates work:</p>
+  <ul>
+    <li><strong>Per device class.</strong> A phase that misses its budget on a device class ships with its setting off
+      by default there. The pilot can still turn it on.</li>
+    <li><strong>No automatic downgrade.</strong> Nothing switches itself off or lowers its quality while running.
+      <a href="https://github.com/0SFS/docs/blob/main/realism-cost.md">realism-cost.md</a> (line 106) allows that only
+      with a defined state transfer or error-controlled refinement policy, and none of these effects needs one.</li>
+    <li><strong>Off costs nothing.</strong> An effect that is off has no shader define, texture, mesh, timer or request.
+      Each phase includes a test for that.</li>
+    <li><strong>No extra frames.</strong> Weather never requests a render. Clouds and rain move with simulation time, so
+      a paused or resting flight stays still.</li>
+    <li><strong>How to measure.</strong>
+      <ul>
+        <li>On desktop, <code>scripts/profile-flight.mjs</code> runs the W0 routes of
+          <a href="https://github.com/0SFS/fly/blob/main/docs/benchmark-routes.md">benchmark-routes.md</a>, with the
+          arms alternating ABAB. It reads GPU time from the renderer's frame profiler.</li>
+        <li>On a phone, which rarely exposes timer queries, the measure is median and p95 frame time at a locked render
+          scale.</li>
+      </ul>
+      Results go in a dated note under the owning repository's <code>docs/performance/</code>.</li>
+  </ul>
+
+  <h2 id="decisions">3. Decisions</h2>
+  <p>Each decision has a recommendation. The phases assume the recommendations.</p>
+  <div class="table-wrap"><table>
+    <tr><th>#</th><th>Decision</th><th>Recommendation</th><th>Why, and the alternative</th></tr>
+    <tr><td>D1</td><td>Data source and its terms</td>
+      <td>Open-Meteo, called from the browser, on its free noncommercial terms.
+        <ul>
+          <li>Live and Date modes need an opt-in. A short notice says that the rounded position goes to Open-Meteo,
+            which keeps server logs for 90 days.</li>
+          <li>Positions are rounded to 0.25°, and requests carry no identifiers.</li>
+          <li>The credit is "Weather data by Open-Meteo.com", linked, with a link to CC BY 4.0. Date mode adds the
+            Copernicus line from the Historical Weather page.</li>
+        </ul></td>
+      <td>It is the only source found that serves current, forecast and historical data to a browser with no key
+        (research §4).
+        <ul>
+          <li>Free use is noncommercial. The terms' examples include "private or non-profit websites or apps that do
+            not have subscriptions or advertising". If 0SFS adds either, it needs a paid key or a self-hosted server
+            (AGPLv3).</li>
+          <li>The credit wording is our choice; the pages read give none.</li>
+        </ul></td></tr>
+    <tr><td>D2</td><td>Default mode</td>
+      <td>Manual, as today. Live and Date are chosen in the Weather tab.</td>
+      <td>Manual costs nothing, makes no requests and changes no existing flight. Live by default would need consent
+        on the first flight, which is a worse first experience.</td></tr>
+    <tr><td>D3</td><td>Order of work</td>
+      <td>Phase 0 (performance debt) before any weather work.</td>
+      <td>A budget means little without a known baseline. Fog's design also depends on whether the aerial-perspective
+        march becomes a lookup table. The alternative, weather first, would add cost on top of costs nobody has
+        measured.</td></tr>
+    <tr><td>D4</td><td>JSBSim turbulence height</td>
+      <td>Release fork.22 with <code>Turbulence(in.DistanceAGL)</code> at
+        <a href="https://github.com/0SFS/jsbsim/blob/master/src/models/atmosphere/FGWinds.cpp#L151">FGWinds.cpp:151</a>
+        and a test, then offer the fix upstream under the
+        <a href="https://github.com/0SFS/research/blob/main/jsbsim-upstream-contribution-policy.md">contribution
+        policy</a>. While terrain contact withholds support, the wind driver turns turbulence off.</td>
+      <td>Without the fix, turbulence near the ground is sized by height above sea level. At Denver the low-altitude
+        model never applies.
+        <ul>
+          <li>Height above ground is current in flight: terrain contact writes
+            <code>position/terrain-elevation-asl-ft</code> on every physics step where the surface is known
+            (<a href="https://github.com/0SFS/ground-contact/blob/main/src/terrainContact.ts#L1147">terrainContact.ts:1147</a>).
+            The flight's own writes are initial conditions only.</li>
+          <li>While a relocation question is open, terrain contact withholds support by putting the floor 10 km below
+            the aircraft (line 720). Turbulence would then use its high-altitude values. Turning it off for that
+            moment is simpler than modelling it.</li>
+        </ul>
+        Alternative: keep fork.21 and offer turbulence only with Manual settings. That gets the height wrong at every
+        high airport.</td></tr>
+    <tr><td>D5</td><td>Manual turbulence</td>
+      <td>Add Off, Light, Moderate and Severe to Manual mode, with Off as the default.</td>
+      <td>Existing flights and saved flights stay as they are. The levels map to the specification's reference values
+        (research §5.5).</td></tr>
+    <tr><td>D6</td><td>Where settings and controls live</td>
+      <td>Settings in a new <code>@foss-earth/weather/settings</code> export, composed into the app catalogue the way
+        <code>SKY_PARAMETERS</code> is. The panel goes in <code>@foss-earth/weather/react</code> and replaces fly's
+        own Weather panel. fly sets defaults for each device class with <code>setHostDefault</code>.</td>
+      <td>Sky already works this way: <a href="https://github.com/foss-earth/app/blob/main/src/settings/catalogue/index.ts#L21">catalogue/index.ts:21</a>
+        and line 35, and
+        <a href="https://github.com/0SFS/fly/blob/main/src/flight/settings/skyDefaults.ts#L29">skyDefaults.ts:29</a>.
+        It keeps the controls in one package, used by every FOSS Earth app. Today fly does not import
+        <code>@foss-earth/weather</code> at all, so this also removes a duplicate panel.</td></tr>
+  </table></div>
+
+  <h2 id="architecture">4. Architecture</h2>
+  <h3>Data flow</h3>
+<pre><code>Open-Meteo (opt-in; ≤ 1 request in flight)     Weather tab: mode, date, Manual controls
+          │ JSON                                          │
+          ▼                                               ▼
+  @foss-earth/weather  core: fetch → parse (idle) → cache → derive
+          │
+          ▼
+  WeatherSnapshot  (immutable; replaced, never mutated; revision number)
+          │
+          ├─ sampleWind(h, t) ────────► fly windDriver, ≤ 5 Hz, outside the step ──► JSBSim wind and turbulence
+          ├─ snow grid, snow line ────► engine TERRAIN_SNOW (shared per-frame values, 5×5 texture)
+          ├─ visibility, boundary layer ► engine TERRAIN_FOG, sky horizon blend
+          ├─ cloud layers ────────────► @foss-earth/weather/babylon cloud shells; sky sun dimming
+          └─ precipitation ───────────► @foss-earth/weather/babylon streaks</code></pre>
+  <p>Consumers read the snapshot. They act only when its revision changes, apart from the wind driver's sampling and
+    each frame's camera-relative values.</p>
+
+  <h3>Ownership</h3>
+  <div class="table-wrap"><table>
+    <tr><th>Piece</th><th>Repository and place</th><th>Owns</th></tr>
+    <tr><td>Weather core</td><td>foss-earth/weather, <code>src/</code> (the <code>.</code> export)</td>
+      <td>Request building, fetch, parse, cache, derivations, the sampler. No Babylon and no React.</td></tr>
+    <tr><td>Weather settings</td><td>foss-earth/weather, new <code>./settings</code> export</td>
+      <td>Parameter definitions: mode, date, consent, Manual turbulence, and on/off for each effect.</td></tr>
+    <tr><td>Weather panel</td><td>foss-earth/weather, <code>./react</code></td>
+      <td>Mode selector, date, opt-in notice, credit, status, the existing Manual controls and the turbulence choice.</td></tr>
+    <tr><td>Clouds and precipitation</td><td>foss-earth/weather, new <code>./babylon</code> export</td>
+      <td>Cloud shell meshes and materials, the streak mesh, the procedural noise texture.</td></tr>
+    <tr><td>Terrain snow and fog</td><td>foss-earth/engine,
+      <a href="https://github.com/foss-earth/engine/blob/main/src/babylon/imagery/terrainLightPlugin.ts">terrainLightPlugin.ts</a>
+      and
+      <a href="https://github.com/foss-earth/engine/blob/main/src/babylon/imagery/worldRasterOverlayPlugin.ts">worldRasterOverlayPlugin.ts</a></td>
+      <td>The <code>TERRAIN_SNOW</code> and <code>TERRAIN_FOG</code> defines, next to the existing
+        <code>TERRAIN_AERIAL_PERSPECTIVE</code>. Google 3D Tiles get the same through the overlay hook.</td></tr>
+    <tr><td>Data credit on the map</td><td>foss-earth/engine, <code>src/map/mapSourceHud.ts</code> and
+      <code>mapSourcePanel.ts</code></td>
+      <td>Shows the weather credit beside the map source credit while Live or Date data is in use.</td></tr>
+    <tr><td>Sky</td><td>foss-earth/sky, <code>./babylon</code></td>
+      <td>Horizon band blended toward the fog colour, and direct sunlight dimmed under overcast. Each is one value.</td></tr>
+    <tr><td>Settings composition</td><td>foss-earth/app,
+      <a href="https://github.com/foss-earth/app/blob/main/src/settings/catalogue/index.ts">catalogue/index.ts</a></td>
+      <td>Adds <code>WEATHER_PARAMETERS</code> beside <code>SKY_PARAMETERS</code>.</td></tr>
+    <tr><td>Flight wiring</td><td>0SFS/fly, <code>src/flight/weather/</code> (new) and
+      <a href="https://github.com/0SFS/fly/blob/main/src/flight/createFlightSimApp.ts#L3236-L3243">createFlightSimApp.ts</a></td>
+      <td>The wind driver, the snapshot owner, and passing the snapshot on to the engine, sky and weather renderers. The
+        Weather tab uses the package panel in place of
+        <a href="https://github.com/0SFS/fly/blob/main/src/flight/hud/FlightControlPanel.tsx#L446">FlightControlPanel.tsx</a>
+        lines 446–497 and the search entries at lines 105–136.</td></tr>
+    <tr><td>Turbulence height</td><td>0SFS/jsbsim,
+      <a href="https://github.com/0SFS/jsbsim/blob/master/src/models/atmosphere/FGWinds.cpp#L151">FGWinds.cpp:151</a></td>
+      <td>The one-line fix and its test.</td></tr>
+    <tr><td>Withheld support</td><td>0SFS/ground-contact,
+      <a href="https://github.com/0SFS/ground-contact/blob/main/src/terrainContact.ts#L716-L721">terrainContact.ts</a></td>
+      <td>A read-only <code>isSupportWithheld()</code> for the wind driver.</td></tr>
+  </table></div>
+
+  <h3>The snapshot</h3>
+  <p>One immutable object, replaced whole when new data arrives or the pilot changes a setting. Manual mode produces
+    one too, so consumers have one path.</p>
+<pre><code>/** One weather state. Replaced, never mutated; `revision` increases with each replacement. */
+export interface WeatherSnapshot {
+  readonly revision: number;
+  readonly mode: "manual" | "live" | "date";
+  /** Centre of the 0.25° cell the data was requested for; null in Manual mode. */
+  readonly cell: { readonly latDeg: number; readonly lonDeg: number } | null;
+  /** Ground height of the data model at the cell, above mean sea level. */
+  readonly groundMeters: number;
+  readonly wind: WindProfile;
+  /** JSBSim MIL-F-8785C inputs. Severity: 0 off, 3 light, 4 moderate, 6 severe. */
+  readonly turbulence: { readonly windAt20ftMps: number; readonly severity: 0 | 3 | 4 | 6 };
+  /** At most two, lowest first. */
+  readonly cloudLayers: readonly CloudLayer[];
+  readonly precipitation: { readonly mmPerHour: number; readonly phase: "none" | "rain" | "snow";
+    readonly freezingLevelMeters: number };
+  readonly visibilityMeters: number;
+  readonly boundaryLayerMeters: number;
+  readonly snow: SnowGrid | null;
+  /** Which credits the UI must show. */
+  readonly credits: readonly ("open-meteo" | "copernicus")[];
+}
+
+export interface WindProfile {
+  /** Level heights above mean sea level, ascending, with levels below ground removed. */
+  readonly heightsMeters: Float32Array;
+  /** Wind toward north and east in m/s, at each level, for the two hours around the simulation time. */
+  readonly north: readonly [Float32Array, Float32Array];
+  readonly east: readonly [Float32Array, Float32Array];
+  readonly hoursMs: readonly [number, number];
+  /** Surface layer: the 10 m wind and roughness for the log law below the lowest level. */
+  readonly tenMetre: { readonly north: number; readonly east: number };
+  readonly roughnessMeters: number;
+}
+
+export interface CloudLayer {
+  readonly baseMeters: number;
+  readonly topMeters: number;
+  /** 0 to 1. */
+  readonly cover: number;
+  readonly windNorthMps: number;
+  readonly windEastMps: number;
+}
+
+export interface SnowGrid {
+  readonly centreLatDeg: number;
+  readonly centreLonDeg: number;
+  /** 5 × 5 depths in centimetres, row-major from south-west, clamped to 255. */
+  readonly depthCm: Uint8Array;
+  /** Height of the snow line above mean sea level, or null when every point or none has snow. */
+  readonly snowLineMeters: number | null;
+}
+
+/** Allocation-free. Writes the wind at a height and time into `out`, in m/s. */
+export function sampleWind(snapshot: WeatherSnapshot, heightMeters: number, timeMs: number,
+  out: { north: number; east: number }): void;</code></pre>
+  <p>Manual mode keeps today's behaviour: the same wind at every height and no other effects. Its snapshot has one
+    level, and its turbulence comes from the D5 choice.</p>
+
+  <h2 id="phases">5. Phases</h2>
+  <p>Each phase can ship on its own. The order follows the priorities: performance first, then what changes the flight
+    most for the least cost.</p>
+
+  <h3 id="phase-0">Phase 0. Performance debt</h3>
+  <p>The research's
+    <a href="https://github.com/foss-earth/research/blob/main/docs/proposals/research/weather-research.html#performance">§10</a>
+    has the evidence. This phase needs no weather code.</p>
+  <ol>
+    <li><strong>Measure (E1).</strong> Fly the W0 low and cruise routes, plus a new coastal route that crosses a
+      shoreline so coastline rebuilds happen. Add that route to benchmark-routes.md.
+      <ul>
+        <li>Compare aerial perspective on and off, and the ocean set to surface and to flat.</li>
+        <li>On desktop, with <code>profile-flight.mjs</code> on WebGPU and WebGL2 (add <code>--gl-counts</code> for
+          uniform calls). On one phone, at a locked render scale.</li>
+      </ul></li>
+    <li><strong>P1, aerial perspective.</strong> If the march costs more than 0.5 ms on the M5 or 1 ms on a phone:
+      <ul>
+        <li>first lower <code>AERIAL_MARCH_STEPS</code> from 10, comparing screenshots at the route checkpoints;</li>
+        <li>then replace the march with a 32×32×32 camera-volume table computed once a frame, read once per pixel.</li>
+      </ul>
+      Fog joins that table in Phase 4.</li>
+    <li><strong>P2, coastline.</strong> Move the distance transform scheduled at
+      <a href="https://github.com/foss-earth/engine/blob/main/src/terrain/coastline/coastlineStore.ts#L108">coastlineStore.ts:108</a>
+      into a worker that transfers typed arrays. If a worker is not practical, cap its time per frame instead.</li>
+    <li><strong>P3, ocean.</strong> If the surface ocean is costly on phones, fly makes Flat the phone default with
+      <code>setHostDefault</code>, as it does for sky settings.</li>
+    <li><strong>P4, per-tile uniforms.</strong> Move eye-dependent terrain values
+      (<a href="https://github.com/foss-earth/engine/blob/main/src/babylon/imagery/terrainLightPlugin.ts#L1008-L1017">terrainLightPlugin.ts:1008–1017</a>)
+      into one block shared by all tiles and set once a frame. This is the largest change of the phase; do it after E1
+      shows the upload count.</li>
+    <li><strong>P5, physics allocations.</strong> Reuse two preallocated flight states in
+      <a href="https://github.com/0SFS/fly/blob/main/src/flight/physics/acceptedStepHost.ts#L259">acceptedStepHost.ts:259</a>
+      and line 361.</li>
+  </ol>
+  <p><strong>Tests.</strong></p>
+  <ul>
+    <li>The table and the march agree within a stated colour error at the checkpoints.</li>
+    <li>The worker's coastline field equals the main-thread result on fixtures.</li>
+    <li>Existing engine and flight tests pass.</li>
+  </ul>
+  <p><strong>Done when</strong> each of P1–P3 is either fixed or recorded as cheap, with numbers, and W0 frame times do
+    not regress.</p>
+
+  <h3 id="phase-1">Phase 1. Data core and the Weather tab</h3>
+  <p><strong>Work.</strong></p>
+  <ul>
+    <li><strong>Requests.</strong> One profile request at the aircraft's cell, with the variables of research §4 and its
+      appendix. It goes out every 30 minutes or after 50 km. A 5×5 snow-depth grid is refreshed every 3 hours, and on
+      entering a new cell only the new row or column is fetched.
+      <ul>
+        <li>Live mode uses the Forecast API.</li>
+        <li>Date mode uses the Historical Forecast API from 2022 on, and ERA5 before that. Snow depth comes from
+          ERA5-Land for any date older than its 5-day delay.</li>
+      </ul></li>
+    <li><strong>Network discipline.</strong>
+      <ul>
+        <li>At most one request in flight, aborted when the mode changes.</li>
+        <li>Responses are parsed in <code>requestIdleCallback</code>, with a timeout fallback.</li>
+        <li>An in-memory cache keyed by mode, date, cell and hour block.</li>
+        <li>No request is made without consent.</li>
+      </ul></li>
+    <li><strong>Derivations</strong>, as in research §5–§9:
+      <ul>
+        <li>the wind profile: levels below ground removed, the log law below the lowest level, interpolation on the
+          components;</li>
+        <li>turbulence: W₂₀ = max(0.91·u₁₀, 2.07·(gust − u₁₀)), with severity from CAPE and weather codes;</li>
+        <li>cloud layers, from runs of levels with at least 20% cover, with the base raised to the condensation
+          level;</li>
+        <li>the precipitation phase, visibility and boundary-layer height;</li>
+        <li>the snow line.</li>
+      </ul>
+      Before 2022 the fallbacks apply: a power-law wind and low, mid and high cloud at standard bases.</li>
+    <li><strong>Settings and panel</strong> (D6).
+      <ul>
+        <li>A mode selector, with a date field in Date mode.</li>
+        <li>The opt-in notice on the first switch to Live or Date.</li>
+        <li>The credit, and a status line giving the cell and the time of the last update.</li>
+        <li>The existing Manual controls and the turbulence choice.</li>
+      </ul>
+      The panel goes in the existing Weather tab. Dropdowns are as wide as their text.</li>
+    <li><strong>fly.</strong>
+      <ul>
+        <li>Add <code>@foss-earth/weather</code> as a <code>file:</code> dependency, as for gazetteer and
+          renderer.</li>
+        <li>Replace the panel and its search entries.</li>
+        <li>Keep a snapshot owner in <code>src/flight/weather/</code>.</li>
+      </ul>
+      Nothing is applied to physics or rendering yet; Manual still drives the existing wind writes.</li>
+  </ul>
+  <p><strong>Tests</strong> (weather package, against fixtures made from the research's KMSP responses):</p>
+  <ul>
+    <li>Pressure levels below the ground are dropped.</li>
+    <li>The log law gives u₁₀ at 10 m and clamps at 1 m.</li>
+    <li>Interpolation across a direction wrap (350° to 10°) does not pass through calm.</li>
+    <li>Layers and the condensation-level base are right for the KMSP fixture, and the null pressure levels of the 1995
+      fixture fall back.</li>
+    <li>W₂₀ is 16.5 m/s for the KMSP fixture; severity follows CAPE and weather codes.</li>
+    <li>Request URLs carry positions rounded to 0.25° and no other identifiers. Counted calls follow the fractional
+      rule.</li>
+    <li>The refresh policy on simulated tracks at 450 kt and 110 kt.</li>
+    <li>No request without consent; a mode change aborts the request in flight.</li>
+    <li>A sampler benchmark: under 1 µs a sample, and no heap growth over 10⁶ calls.</li>
+  </ul>
+  <p><strong>Gate: E6.</strong> Fly two scripted 2-hour tracks, one at 450 kt and one at 110 kt, against a local server
+    that replays recorded responses and counts requests, counted calls and bytes. Then make one 10-minute run against
+    the real API to confirm response sizes.</p>
+  <p><strong>Done when</strong> Live and Date fill the snapshot and the panel shows it, Manual is unchanged, and E6
+    passes.</p>
+
+  <h3 id="phase-2">Phase 2. Wind and turbulence</h3>
+  <p><strong>Work.</strong></p>
+  <ul>
+    <li><strong>JSBSim fork.22</strong> (D4).
+      <ul>
+        <li>Change line 151 to <code>Turbulence(in.DistanceAGL)</code>.</li>
+        <li>Add a test beside <code>tests/TestTurbulenceTustin.py</code>: at the same height above ground, the
+          turbulence intensity is the same over ground at sea level and over ground at 5,000 ft.</li>
+        <li>Build and install through the chain in
+          <a href="https://github.com/0SFS/fly/blob/main/docs/jsbsim.md#build-and-installation-chain">fly/docs/jsbsim.md</a>,
+          and update fly's dependency.</li>
+      </ul></li>
+    <li><strong>Wind driver</strong> in fly (<code>src/flight/weather/windDriver.ts</code>). It runs in the frame,
+      never inside the physics step.
+      <ul>
+        <li>It samples at most five times a second, or when altitude changes by more than 15 m.</li>
+        <li>It writes <code>atmosphere/wind-north-fps</code> and <code>wind-east-fps</code> only when either changes by
+          at least 0.1 m/s.</li>
+        <li>Only when the snapshot's revision changes, it writes <code>atmosphere/turb-type</code> = 4 (Tustin), the
+          two <code>atmosphere/turbulence/milspec/</code> values and <code>simulation/randomseed</code>.</li>
+        <li>While <code>isSupportWithheld()</code> is true it writes zero turbulence, and restores it afterwards.</li>
+      </ul>
+      It replaces <code>applyWeather</code>
+      (<a href="https://github.com/0SFS/fly/blob/main/src/flight/createFlightSimApp.ts#L3236-L3243">createFlightSimApp.ts:3236–3243</a>)
+      and keeps its three triggers: a change (line 4210), a reposition (line 3374) and a resume (line 5297).</li>
+    <li><strong>Resting aircraft.</strong> Today every wind change wakes a resting aircraft. Live wind changes often,
+      and turbulence never settles, so a parked aircraft would never rest again and physics would run all the time.
+      <ul>
+        <li>A resting aircraft is not woken by turbulence.</li>
+        <li>It is woken by a change of at least 1 m/s in the mean wind since it came to rest.</li>
+      </ul></li>
+    <li><strong>Saved flights.</strong> The saved weather
+      (<a href="https://github.com/0SFS/fly/blob/main/src/flight/createFlightSimApp.ts#L2601">line 2601</a> and line
+      5133) gains the mode, the date and the Manual turbulence. Older saves load as Manual with turbulence off.</li>
+  </ul>
+  <p><strong>Tests.</strong></p>
+  <ul>
+    <li>JSBSim: the height-above-ground test above, and the existing turbulence tests.</li>
+    <li>Driver, against a fake SDK: under 10 property writes a second on a cruise track; turbulence written only on a
+      revision change; zero while support is withheld.</li>
+    <li>No driver call from the physics callback.</li>
+    <li>Old and new saved flights round-trip.</li>
+    <li>Rest: turbulence alone does not wake a resting aircraft; a 1 m/s change in the mean wind does.</li>
+    <li>Drone: in
+      <a href="https://github.com/0SFS/fly/blob/main/src/flight/drone/droneFlightModel.test.ts">droneFlightModel.test.ts</a>,
+      a hovering drone drifts downwind in a steady 10 kt wind and holds still in calm.</li>
+  </ul>
+  <p><strong>Gate: E5.</strong></p>
+  <ul>
+    <li>C172, SF-50, F-35B and a drone, at 30 and 60 Hz physics, show no divergence.</li>
+    <li>The physics section's mean and p95 on the W0 low route are unchanged within noise, ABAB.</li>
+    <li>A pilot judges an approach in a 20 kt crosswind gusting 30.</li>
+  </ul>
+  <p><strong>Done when</strong> Manual turbulence works, Live wind changes with height, and E5 passes.</p>
+
+  <h3 id="phase-3">Phase 3. Snow cover</h3>
+  <p><strong>Work.</strong></p>
+  <ul>
+    <li><strong>Engine.</strong> Add <code>TERRAIN_SNOW</code> to the terrain material plugin, and the same to the
+      world overlay hook for Google 3D Tiles. Per frame and shared by all tiles, it takes:
+      <ul>
+        <li>the grid centre's east and north offsets from the eye;</li>
+        <li>the eye height and the snow line;</li>
+        <li>a 5×5 single-byte texture;</li>
+        <li>the 256² noise texture, generated in code at first use and later shared with clouds.</li>
+      </ul>
+      The shader is research §8's, with no trigonometry per pixel.</li>
+    <li><strong>fly</strong> passes the snow grid to the engine when the snapshot's revision changes.</li>
+  </ul>
+  <p><strong>Tests.</strong></p>
+  <ul>
+    <li>With snow off, materials have no <code>TERRAIN_SNOW</code> define and no snow texture is created.</li>
+    <li>Snow-line cases: all points snowy, none, and mixed.</li>
+    <li>Grid row and column updates on cell changes.</li>
+  </ul>
+  <p><strong>Gate: E4</strong>:</p>
+  <ul>
+    <li>at most 0.15 ms on a phone;</li>
+    <li>a plausible snow line in the Rockies and the Alps;</li>
+    <li>Minneapolis in January, in Date mode;</li>
+    <li>forecast and ERA5-Land snow depth compared with GHCN-Daily station depth on about 10 station-days, to choose the
+      source for each mode.</li>
+  </ul>
+  <p><strong>Done when</strong> E4 passes, and the source for each mode is recorded in the package README.</p>
+
+  <h3 id="phase-4">Phase 4. Visibility and fog</h3>
+  <p><strong>Work.</strong></p>
+  <ul>
+    <li><strong>Engine fog.</strong> <code>TERRAIN_FOG</code> uses the closed-form height fog of research §9, about
+      three exponentials per pixel. If Phase 0 built the aerial-perspective table, the fog goes in the table instead and
+      costs nothing more per pixel. Without a table, the march is skipped where fog transmittance is below 1%.</li>
+    <li><strong>Sky.</strong> The sky's horizon band blends toward the fog colour, so fogged terrain meets the sky without
+      a seam.</li>
+    <li><strong>Inside a cloud layer</strong>, visibility drops to 150 m. This uses the layers from Phase 1 even before
+      Phase 5 draws them.</li>
+  </ul>
+  <p><strong>Gate.</strong> An A/B on the W0 routes: at most 0.10 ms on a phone. Screenshots at 1 km, 5 km and 20 km
+    visibility.</p>
+  <p><strong>Done when</strong> the gate passes and there is no visible seam at the horizon.</p>
+
+  <h3 id="phase-5">Phase 5. Clouds</h3>
+  <p><strong>Work</strong> in <code>@foss-earth/weather/babylon</code>, following research §6:</p>
+  <ul>
+    <li>Each layer is a camera-centred disk at its base, of about a thousand triangles, bent with the Earth's curvature
+      in the vertex shader.</li>
+    <li>It is shaded with two reads of the shared noise texture. Noise offsets are computed on the CPU in double
+      precision, modulo the noise period, and drift with the layer's wind in simulation time.</li>
+    <li>It is drawn after opaque terrain, depth-tested, without depth writes.</li>
+    <li>It is not drawn while the camera is inside the layer, where Phase 4's fog takes over.</li>
+    <li>The sky dims direct sunlight under overcast with one value.</li>
+  </ul>
+  <p><strong>Tests.</strong></p>
+  <ul>
+    <li>With clouds off there are no meshes, materials or textures.</li>
+    <li>The noise texture is built once.</li>
+    <li>A floating-origin shift does not move the clouds.</li>
+    <li>A paused flight requests no frames.</li>
+  </ul>
+  <p><strong>Gate: E2</strong>, at most 0.4 ms on a phone with two layers filling the screen.</p>
+  <p><strong>Done when</strong> E2 passes and an overcast flight looks acceptable from below, inside and above the
+    layer.</p>
+
+  <h3 id="phase-6">Phase 6. Rain and snowfall</h3>
+  <p><strong>Work</strong> in <code>@foss-earth/weather/babylon</code>, following research §7:</p>
+  <ul>
+    <li><strong>Mesh.</strong> One static mesh of up to 1,500 quads, built once. A draw covers the first
+      <em>count</em> quads, set from the precipitation rate.</li>
+    <li><strong>Vertex shader.</strong> It places each drop in a box that wraps around the camera, and stretches it
+      along its velocity relative to the camera.</li>
+    <li><strong>Fragment shader.</strong> An analytic streak, with no texture.</li>
+    <li><strong>Phase.</strong> Snow above the freezing level, rain below it.</li>
+    <li><strong>Cockpit view.</strong> No drops are drawn within about 3 m of the eye, so rain does not fall inside the
+      cockpit. The optimized tier has no canopy occlusion.</li>
+  </ul>
+  <p><strong>Tests.</strong></p>
+  <ul>
+    <li>With precipitation off there is no mesh.</li>
+    <li>The count follows the rate.</li>
+    <li>The phase switches at the freezing level.</li>
+    <li>A paused flight is still and requests no frames.</li>
+  </ul>
+  <p><strong>Gate: E3.</strong> Measure 0, 500, 1,000, 1,500 and 3,000 streaks at speed, then ship the largest count
+    that costs at most 0.2 ms on a phone and looks acceptable.</p>
+
+  <h3 id="phase-7">Phase 7. Later</h3>
+  <p>See <a href="#later">§7</a>. Nothing in it starts before Phases 0–6 have shipped and been measured.</p>
+
+  <h2 id="risks">6. Risks</h2>
+  <div class="table-wrap"><table>
+    <tr><th>Risk</th><th>Mitigation</th></tr>
+    <tr><td>Open-Meteo changes its terms, or "application" turns out to pool every 0SFS player against one limit.</td>
+      <td>Ask before wide use (<a href="#questions">§8</a>). Manual always works. Self-hosting the AGPLv3 server is the
+        fallback.</td></tr>
+    <tr><td>Positions in Open-Meteo's server logs.</td>
+      <td>Opt-in, 0.25° rounding, no identifiers.</td></tr>
+    <tr><td>Gaps in the data: no pressure levels before 2022, nulls in ERA5.</td>
+      <td>The fallbacks in Phase 1, tested with the 1995 fixture.</td></tr>
+    <tr><td>Turbulence diverges, or feels wrong.</td>
+      <td>Tustin only, never Milspec. E5 at 30 and 60 Hz.</td></tr>
+    <tr><td>Wind keeps parked aircraft awake, so physics never rests.</td>
+      <td>The rest rule and its test in Phase 2.</td></tr>
+    <tr><td>Turbulence while support is withheld.</td><td>Off for that time (D4).</td></tr>
+    <tr><td>The upstream JSBSim fix is slow to land or is rejected.</td><td>fork.22 carries it regardless.</td></tr>
+    <tr><td>Turning an effect on compiles a new shader variant, and the compile shows as a hitch.</td>
+      <td>Variants change only when a setting changes, never during flight.</td></tr>
+    <tr><td>Snow on runways and roads looks wrong.</td>
+      <td>Accepted for this version. A mask from the vector data is listed as later work.</td></tr>
+    <tr><td>Phones expose no GPU timers.</td><td>Frame times at a locked render scale, ABAB.</td></tr>
+    <tr><td>Clouds or rain jitter far from the origin.</td>
+      <td>Offsets computed on the CPU in double precision, modulo the period; a test for a floating-origin shift.</td></tr>
+  </table></div>
+
+  <h2 id="later">7. Realistic preset and other later work</h2>
+  <div class="table-wrap"><table>
+    <tr><th>Area</th><th>Optimized, this plan</th><th>Realistic, later</th></tr>
+    <tr><td>Clouds</td><td>Two textured shells</td>
+      <td>Ray-marched volumes in the manner of Nubis, cloud shadows, flying through cloud</td></tr>
+    <tr><td>Precipitation</td><td>Up to 1,500 streaks</td><td>More streaks, splashes, drops on the canopy</td></tr>
+    <tr><td>Snow</td><td>5×5 grid and a snow line</td>
+      <td>A VIIRS or IMS detail layer, runway and road masks, accumulation during a flight</td></tr>
+    <tr><td>Wind</td><td>Profile by height and Tustin turbulence</td>
+      <td>Wind shear, microbursts, flow over terrain, wake turbulence</td></tr>
+    <tr><td>Visibility</td><td>Closed-form height fog</td><td>Fog in a scattering table with multiple scattering</td></tr>
+    <tr><td>Sunlight</td><td>Dimmed under overcast for the whole scene</td><td>A cloud shadow map</td></tr>
+    <tr><td>Data</td><td>Open-Meteo at 0.25°</td>
+      <td>Higher-resolution regional models, METAR blending, shared weather in multiplayer</td></tr>
+    <tr><td>Surfaces</td><td>None</td><td>Wet and icy runway friction, icing</td></tr>
+  </table></div>
+
+  <h2 id="questions">8. Open questions</h2>
+  <ul>
+    <li>Does Open-Meteo's "applied by IP addresses and application" mean every 0SFS player shares one limit? This needs
+      an answer from Open-Meteo before 0SFS is widely used.</li>
+    <li>Does a request for several locations count once or once per location? E6 assumes the worst case.</li>
+    <li>Which snow source should each mode use? E4 decides.</li>
+    <li>Should the HUD show the current wind and visibility, or only the Weather tab?</li>
+    <li>When multiplayer arrives, does the host's snapshot become everyone's weather?
+      <a href="https://github.com/0SFS/docs/blob/main/proposals/multiplayer.md">multiplayer.md</a> lists shared weather
+      as later.</li>
+  </ul>
+
+  <h2 id="references">References</h2>
+  <ul>
+    <li><a href="https://github.com/foss-earth/research/blob/main/docs/proposals/research/weather-research.html">Weather
+      research for the optimized tier</a>: evidence, data sources, budgets and experiments E1–E6.</li>
+    <li><a href="weather.md">weather.md</a>: the October draft specification, kept as the long-term reference.</li>
+    <li><a href="../source-specifications.md">source-specifications.md</a>: the retained October specifications and
+      their checksums. weather.md is listed there, so it stays unedited.</li>
+    <li><a href="https://github.com/0SFS/docs/blob/main/realism-cost.md">realism-cost.md</a>: how presets trade realism
+      for cost.</li>
+    <li><a href="https://open-meteo.com/en/terms">Open-Meteo terms</a> and
+      <a href="https://open-meteo.com/en/pricing">pricing</a>.</li>
+  </ul>
+</body>
+</html>
