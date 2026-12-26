@@ -2,14 +2,22 @@
   "name": "@foss-earth/weather",
   "version": "0.1.0",
   "private": true,
-  "description": "Current manual wind state and controlled optional presentation; staged weather capabilities remain unimplemented.",
+  "description": "Weather for foss-earth hosts: manual wind by default, and opt-in Open-Meteo forecasts and archives with wind aloft, turbulence, cloud, precipitation and snow.",
   "license": "AGPL-3.0-only",
   "type": "module",
+  "sideEffects": [
+    "**/*.css"
+  ],
   "exports": {
     ".": {
       "source": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./settings": {
+      "source": "./src/settings.ts",
+      "types": "./dist/settings.d.ts",
+      "import": "./dist/settings.js"
     },
     "./react": {
       "source": "./src/react.ts",
@@ -40,10 +48,14 @@
     "check:implementation": "npm run typecheck && npm run lint && npm test && npm run build && npm run typecheck:consumer && npm run test:consumer"
   },
   "peerDependencies": {
+    "@g-ai/tabs-ui": "0.1.0",
     "react": "^19.2.4",
     "react-dom": "^19.2.4"
   },
   "peerDependenciesMeta": {
+    "@g-ai/tabs-ui": {
+      "optional": true
+    },
     "react": {
       "optional": true
     },
@@ -63,6 +75,7 @@
     "tsrs": "0.23.0-ts7.1.0-beta",
     "typescript": "5.9.3",
     "typescript-eslint": "8.59.3",
-    "vitest": "4.1.6"
+    "vitest": "4.1.6",
+    "@g-ai/tabs-ui": "0.1.0"
   }
 }

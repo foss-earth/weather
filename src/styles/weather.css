@@ -39,7 +39,8 @@
   font-variant-numeric: tabular-nums;
 }
 
-.foss-earth-manual-wind__command {
+.foss-earth-manual-wind__command,
+.foss-earth-weather-data__command {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -51,4 +52,40 @@
   color: inherit;
   font: inherit;
   cursor: pointer;
+}
+
+/* Live and A date: the opt-in notice, then the status line and the data's credits. */
+.foss-earth-weather-data {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 18px;
+  padding: calc(4px * var(--ui-padding-scale, 1)) calc(18px * var(--ui-padding-scale, 1));
+}
+
+.foss-earth-weather-data p {
+  margin: 0;
+  max-width: 60ch;
+}
+
+.foss-earth-weather-data a {
+  color: inherit;
+}
+
+.foss-earth-weather-data__status {
+  font-variant-numeric: tabular-nums;
+}
+
+.foss-earth-weather-data__status[data-state="error"] {
+  color: var(--foss-earth-danger, inherit);
+  font-weight: 700;
+}
+
+.foss-earth-weather-data__credits {
+  color: var(--foss-earth-muted, currentColor);
+  font-size: calc(11px * var(--ui-font-scale, 1));
+}
+
+.foss-earth-weather-data__credits span + span::before {
+  content: " · ";
 }

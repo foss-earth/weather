@@ -5,3 +5,12 @@ const props: ManualWindPanelProps = { value, onChange: next => { value.windDirec
 ManualWindPanel(props);
 LegacyManualWindPanel({ initialWeather: value, onWeatherChange: props.onChange });
 void MANUAL_WIND_BOUNDS;
+import { WEATHER_CREDITS, createWeatherSource, manualWeatherSnapshot, sampleWind, type WeatherSnapshot } from "@foss-earth/weather";
+const snapshot: WeatherSnapshot = manualWeatherSnapshot(1, { windDirectionDeg: 270, windSpeedKts: 20 }, "light");
+const wind = { north: 0, east: 0 };
+sampleWind(snapshot, 1000, 0, wind);
+const source = createWeatherSource({ nextRevision: () => 2, fetch: async () => ({ ok: false, status: 503, text: async () => "" }) });
+source.configure({ mode: "live", dateIso: null, consent: false, turbulence: false, snow: false });
+source.update(45, -93, 0);
+source.dispose();
+void WEATHER_CREDITS["open-meteo"].licence;
